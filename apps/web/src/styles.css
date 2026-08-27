@@ -624,8 +624,31 @@ a {
   animation-delay: 0.3s;
 }
 
-.composer-wrap {
-  padding: 0 12px 12px;
+.playbook-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.playbook-chip {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+.playbook-chip:hover {
+  background: #2f2f2f;
+  color: var(--ink);
+}
+
+.playbook-chip.on {
+  background: #2f2f2f;
+  color: var(--ink);
+  border-color: #ececec;
 }
 
 .composer-inner {

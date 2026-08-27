@@ -1,0 +1,22 @@
+# Explicit playbooks the local agent can load. Add files under configs/playbooks/.
+# Users attach them in the UI or type /id at the start of a message.
+
+playbooks:
+  - id: fullstack-agent-playbook
+    title: Full-stack
+    summary: Production full-stack standards, layering, REST client workflow, API test discipline.
+    files:
+      - fullstack-agent-playbook.md
+      - reference-api-http-testing.md
+
+  - id: brainstorming-solution-architect
+    title: Architect
+    summary: Options, weighted tradeoffs, mandatory verification gate, implementation and rollback.
+    files:
+      - brainstorming-solution-architect.md
+
+  - id: mobile-agent-playbook
+    title: Mobile
+    summary: React Native architecture, design-system tokens, navigation, offline/realtime, review format.
+    files:
+      - mobile-agent-playbook.md

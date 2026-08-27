@@ -5,6 +5,7 @@ from typing import Any, AsyncIterator
 from agent.config import load_yaml, system_prompt
 from agent.llm import LLMStatus, complete_chat, resolve_chat_model
 from agent.memory.window import memory_system_block, record_episode, window_messages
+from agent.playbooks import prompt_block, roster_prompt
 from agent.tools.registry import SCHEMAS, dispatch
 
 CODING_HINTS = (
@@ -30,9 +31,11 @@ def looks_like_coding(text: str) -> bool:
     return any(hint in lowered for hint in CODING_HINTS)
 
 
-def build_system(user_text: str) -> str:
+def build_system(user_text: str, playbook_ids: list[str] | None = None) -> str:
     base = system_prompt()
     memory = memory_system_block()
+    roster = roster_prompt()
+    playbooks = prompt_block(playbook_ids or [])
     coding = ""
     if looks_like_coding(user_text):
         coding = (
@@ -40,7 +43,7 @@ def build_system(user_text: str) -> str:
             "write_file, then run_python or pytest, then fix errors. Do not only "
             "describe the code — create it and run it."
         )
-    parts = [part for part in (base, memory, coding) if part]
+    parts = [part for part in (base, roster, playbooks, memory, coding) if part]
     return "\n\n".join(parts)
 
 
@@ -51,13 +54,14 @@ async def run_agent(
     status: LLMStatus,
     api_key: str,
     model: str | None = None,
+    playbooks: list[str] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     cfg = load_yaml("tools.yaml")
     max_rounds = int(cfg.get("max_tool_rounds") or 12)
     # Honor the dropdown. Do not silently swap to a *coder* model.
     model = resolve_chat_model(model, status.models, status.model)
 
-    messages: list[dict] = [{"role": "system", "content": build_system(user_text)}]
+    messages: list[dict] = [{"role": "system", "content": build_system(user_text, playbooks)}]
     messages.extend(window_messages(history))
     messages.append({"role": "user", "content": user_text})
 

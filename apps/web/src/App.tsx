@@ -29,6 +29,7 @@ function groupLabel(iso: string): string {
 }
 
 const MODEL_KEY = "agent.selectedModel";
+const PLAYBOOK_KEY = "agent.playbooks";
 
 function isChatModel(name: string): boolean {
   const lowered = name.toLowerCase();
@@ -50,6 +51,17 @@ function readStoredModel(): string {
   }
 }
 
+function readStoredPlaybooks(): string[] {
+  try {
+    const raw = localStorage.getItem(PLAYBOOK_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -68,6 +80,9 @@ export default function App() {
   const [selectedModel, setSelectedModel] = useState(readStoredModel);
   const selectedModelRef = useRef(selectedModel);
   selectedModelRef.current = selectedModel;
+  const [activePlaybooks, setActivePlaybooks] = useState(readStoredPlaybooks);
+  const activePlaybooksRef = useRef(activePlaybooks);
+  activePlaybooksRef.current = activePlaybooks;
   const fileInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -80,6 +95,7 @@ export default function App() {
       : null;
   const docs = health?.capabilities?.documents ?? 0;
   const models = useMemo(() => chatModelList(health), [health]);
+  const playbookCatalog = health?.capabilities?.playbooks ?? [];
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -170,7 +186,7 @@ export default function App() {
 
   useEffect(() => {
     if (!models.length) return;
-    setSelectedModel((current) => {
+    setSelectedModel((current: string) => {
       if (current && models.includes(current)) return current;
       const stem = current.replace(/:latest$/, "");
       const match = models.find((name) => name.replace(/:latest$/, "") === stem);
@@ -188,6 +204,20 @@ export default function App() {
       /* ignore */
     }
   }, [selectedModel]);
+
+  useEffect(() => {
+    const allowed = new Set(playbookCatalog.map((item) => item.id));
+    if (!allowed.size) return;
+    setActivePlaybooks((current) => current.filter((id) => allowed.has(id)));
+  }, [playbookCatalog]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PLAYBOOK_KEY, JSON.stringify(activePlaybooks));
+    } catch {
+      /* ignore */
+    }
+  }, [activePlaybooks]);
 
   async function onNewChat() {
     const created = await createConversation();
@@ -295,6 +325,7 @@ export default function App() {
         },
         controller.signal,
         selectedModelRef.current,
+        activePlaybooksRef.current,
       );
     } catch (err) {
       if ((err as { name?: string }).name !== "AbortError") {
@@ -552,6 +583,30 @@ export default function App() {
 
         <div className="composer-wrap">
           <form className="composer-inner" onSubmit={onSubmit}>
+            {playbookCatalog.length > 0 && (
+              <div className="playbook-bar" aria-label="Playbooks">
+                {playbookCatalog.map((item) => {
+                  const on = activePlaybooks.includes(item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={on ? "playbook-chip on" : "playbook-chip"}
+                      title={`${item.summary}  Type /${item.id} in chat.`}
+                      onClick={() =>
+                        setActivePlaybooks((current) =>
+                          current.includes(item.id)
+                            ? current.filter((id) => id !== item.id)
+                            : [...current, item.id],
+                        )
+                      }
+                    >
+                      {item.title}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <div className="composer">
               <button
                 className="icon-btn"
@@ -590,7 +645,9 @@ export default function App() {
                 </button>
               )}
             </div>
-            <div className="hint">Local agent · Enter to send · Shift+Enter for a new line</div>
+            <div className="hint">
+              Local agent · toggle playbooks or type /fullstack-agent-playbook · Enter to send
+            </div>
           </form>
         </div>
       </main>

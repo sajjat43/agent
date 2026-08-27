@@ -19,6 +19,7 @@ export type Health = {
     voice_tts: boolean;
     voice_stt: boolean;
     documents: number;
+    playbooks?: { id: string; title: string; summary: string }[];
   };
 };
 
@@ -125,11 +126,16 @@ export async function sendMessage(
   handlers: StreamHandlers,
   signal?: AbortSignal,
   model?: string,
+  playbooks?: string[],
 ): Promise<void> {
   const response = await fetch(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content, model: model || undefined }),
+    body: JSON.stringify({
+      content,
+      model: model || undefined,
+      playbooks: playbooks?.length ? playbooks : undefined,
+    }),
     signal,
   });
   if (!response.ok || !response.body) {

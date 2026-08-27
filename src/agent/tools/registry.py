@@ -5,6 +5,7 @@ from typing import Any, Callable
 
 from agent.memory.store import forget, list_facts, remember
 from agent.memory.window import recall_episodes
+from agent.playbooks import load_text, known_ids
 from agent.rag.retrieve import format_citations, retrieve
 from agent.tools import code, files, search
 
@@ -32,8 +33,13 @@ def _retrieve(query: str, k: int = 5) -> str:
     return format_citations(retrieve(query, k=k))
 
 
+def _load_playbook(playbook_id: str) -> str:
+    return load_text(playbook_id)
+
+
 TOOLS: dict[str, ToolFn] = {
     "retrieve_documents": _ok(_retrieve),
+    "load_playbook": _ok(_load_playbook),
     "remember": _ok(remember),
     "forget": _ok(forget),
     "recall_facts": _ok(_facts),
@@ -58,6 +64,22 @@ SCHEMAS = [
                 "type": "object",
                 "properties": {"query": {"type": "string"}, "k": {"type": "integer"}},
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "load_playbook",
+            "description": (
+                "Load a named local playbook's full rules. "
+                f"Known ids: {', '.join(sorted(known_ids())) or 'none'}. "
+                "Use only when the user attached or named a playbook."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"playbook_id": {"type": "string"}},
+                "required": ["playbook_id"],
             },
         },
     },

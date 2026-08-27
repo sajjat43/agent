@@ -18,6 +18,7 @@ from agent.core.loop import run_agent
 from agent.db import Conversation, Message, get_db, utcnow
 from agent.llm import chat_models, probe_llm
 from agent.memory.store import forget, list_facts, remember
+from agent.playbooks import public_catalog, resolve as resolve_playbooks
 from agent.rag.ingest import ingest_path, ingest_vault, list_chunks
 from agent.security.paths import vault_root
 from agent.voice import mac as voice
@@ -51,6 +52,7 @@ class RenameIn(BaseModel):
 class ChatIn(BaseModel):
     content: str = Field(min_length=1, max_length=32000)
     model: str | None = Field(default=None, max_length=120)
+    playbooks: list[str] = Field(default_factory=list)
 
 
 class RememberIn(BaseModel):
@@ -105,6 +107,7 @@ async def health():
             "voice_tts": voice.tts_available(),
             "voice_stt": voice.stt_available(),
             "documents": len(chunks),
+            "playbooks": public_catalog(),
         },
     }
 
@@ -195,6 +198,7 @@ async def _chat_events(
     user_text: str,
     db: Session,
     model: str | None = None,
+    playbooks: list[str] | None = None,
 ) -> AsyncIterator[str]:
     row = db.scalar(
         select(Conversation)
@@ -204,6 +208,8 @@ async def _chat_events(
     if not row:
         yield _sse({"type": "error", "message": "Conversation not found"})
         return
+
+    playbook_ids, llm_text = resolve_playbooks(playbooks, user_text)
 
     user_message = Message(
         id=str(uuid.uuid4()),
@@ -251,11 +257,12 @@ async def _chat_events(
     model_used = status.model
     try:
         async for event in run_agent(
-            user_text=user_text,
+            user_text=llm_text,
             history=history,
             status=status,
             api_key=settings.llm_api_key,
             model=model,
+            playbooks=playbook_ids,
         ):
             kind = event.get("type")
             if kind == "tool":
@@ -314,7 +321,7 @@ async def send_message(
     db: Session = Depends(get_db),
 ):
     return StreamingResponse(
-        _chat_events(conversation_id, body.content.strip(), db, body.model),
+        _chat_events(conversation_id, body.content.strip(), db, body.model, body.playbooks),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

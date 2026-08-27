@@ -15,6 +15,12 @@ def test_health_reports_current_phase():
     assert body["ok"] is True
     assert body["phase"] == 7
     assert body["capabilities"]["code"] is True
+    ids = {item["id"] for item in body["capabilities"]["playbooks"]}
+    assert ids == {
+        "fullstack-agent-playbook",
+        "brainstorming-solution-architect",
+        "mobile-agent-playbook",
+    }
 
 
 def test_conversation_crud_without_llm():
@@ -118,3 +124,23 @@ def test_resolve_chat_model_prefers_requested():
     assert resolve_chat_model("qwen3:4b", available, "qwen3-coder:30b") == "qwen3:4b"
     assert resolve_chat_model("nomic-embed-text", available, "qwen3:4b") == "qwen3:4b"
     assert resolve_chat_model(None, available, "qwen3:4b") == "qwen3:4b"
+
+
+def test_playbook_slash_and_catalog():
+    from agent.playbooks import load_text, parse_slash, resolve
+
+    ids, rest = parse_slash("/fullstack-agent-playbook design the API")
+    assert ids == ["fullstack-agent-playbook"]
+    assert rest == "design the API"
+
+    merged, cleaned = resolve(["mobile-agent-playbook"], "/brainstorming-solution-architect pick a stack")
+    assert merged == ["mobile-agent-playbook", "brainstorming-solution-architect"]
+    assert cleaned == "pick a stack"
+
+    ignored, original = parse_slash("/not-a-playbook hello")
+    assert ignored == []
+    assert original.startswith("/not-a-playbook")
+
+    text = load_text("fullstack-agent-playbook")
+    assert "No hardcoded intelligence" in text
+    assert "HTTP API" in text
