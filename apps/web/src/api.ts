@@ -42,6 +42,7 @@ export type ChatMessage = {
   content: string;
   created_at: string;
   tools?: ToolTrace[];
+  model?: string;
 };
 
 export type ConversationDetail = Conversation & {

@@ -70,6 +70,46 @@ def test_run_python_in_workspace():
     assert "42" in output
 
 
+def test_explicit_model_not_replaced_by_coder(monkeypatch):
+    import asyncio
+
+    from agent.core.loop import run_agent
+    from agent.llm import LLMStatus
+
+    used: dict[str, str] = {}
+
+    async def fake_complete_chat(**kwargs):
+        used["model"] = kwargs["model"]
+        return {"role": "assistant", "content": "ok", "tool_calls": []}
+
+    monkeypatch.setattr("agent.core.loop.complete_chat", fake_complete_chat)
+    monkeypatch.setattr("agent.core.loop.record_episode", lambda *_args, **_kwargs: None)
+
+    status = LLMStatus(
+        reachable=True,
+        base_url="http://127.0.0.1:11434/v1",
+        model="qwen3:4b",
+        models=["qwen3:4b", "qwen3-coder:30b"],
+        backend="ollama",
+    )
+
+    async def collect():
+        events = []
+        async for event in run_agent(
+            user_text="write a python script and run it",
+            history=[],
+            status=status,
+            api_key="local",
+            model="qwen3:4b",
+        ):
+            events.append(event)
+        return events
+
+    events = asyncio.run(collect())
+    assert used["model"] == "qwen3:4b"
+    assert any(event.get("type") == "final" and event.get("model") == "qwen3:4b" for event in events)
+
+
 def test_resolve_chat_model_prefers_requested():
     from agent.llm import resolve_chat_model
 

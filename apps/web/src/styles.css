@@ -437,10 +437,16 @@ a {
   line-height: 1.75;
 }
 
+.msg-model {
+  margin-top: 8px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
 .msg-actions {
   display: flex;
   gap: 2px;
-  margin-top: 8px;
+  margin-top: 4px;
   opacity: 0;
 }
 

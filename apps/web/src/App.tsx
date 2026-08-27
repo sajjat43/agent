@@ -66,6 +66,8 @@ export default function App() {
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState(readStoredModel);
+  const selectedModelRef = useRef(selectedModel);
+  selectedModelRef.current = selectedModel;
   const fileInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -276,7 +278,14 @@ export default function App() {
               return next;
             });
           },
-          onDone() {
+          onDone(_content, model) {
+            setMessages((current) => {
+              const next = [...current];
+              const last = next[next.length - 1];
+              if (!last || last.role !== "assistant") return current;
+              next[next.length - 1] = { ...last, model };
+              return next;
+            });
             refreshList().catch(() => undefined);
             refreshHealth().catch(() => undefined);
           },
@@ -285,7 +294,7 @@ export default function App() {
           },
         },
         controller.signal,
-        selectedModel,
+        selectedModelRef.current,
       );
     } catch (err) {
       if ((err as { name?: string }).name !== "AbortError") {
@@ -514,7 +523,9 @@ export default function App() {
                       <Markdown text={message.content} streaming={streaming} />
                     )}
                     {!streaming && message.content ? (
-                      <div className="msg-actions">
+                      <>
+                        {message.model ? <div className="msg-model">{message.model}</div> : null}
+                        <div className="msg-actions">
                         <button
                           type="button"
                           aria-label="Copy"
@@ -530,6 +541,7 @@ export default function App() {
                           <SpeakerIcon />
                         </button>
                       </div>
+                      </>
                     ) : null}
                   </div>
                 </div>
