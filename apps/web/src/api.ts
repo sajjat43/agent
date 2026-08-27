@@ -7,6 +7,7 @@ export type Health = {
     backend: string;
     model: string;
     models: string[];
+    chat_models?: string[];
     error: string | null;
   };
   capabilities?: {
@@ -122,11 +123,12 @@ export async function sendMessage(
   content: string,
   handlers: StreamHandlers,
   signal?: AbortSignal,
+  model?: string,
 ): Promise<void> {
   const response = await fetch(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, model: model || undefined }),
     signal,
   });
   if (!response.ok || !response.body) {

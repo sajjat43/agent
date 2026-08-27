@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, AsyncIterator
 
 from agent.config import load_yaml, system_prompt
-from agent.llm import LLMStatus, complete_chat, pick_coding_model
+from agent.llm import LLMStatus, complete_chat, pick_coding_model, resolve_chat_model
 from agent.memory.window import memory_system_block, record_episode, window_messages
 from agent.tools.registry import SCHEMAS, dispatch
 
@@ -50,12 +50,14 @@ async def run_agent(
     history: list[dict[str, str]],
     status: LLMStatus,
     api_key: str,
+    model: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     cfg = load_yaml("tools.yaml")
     max_rounds = int(cfg.get("max_tool_rounds") or 12)
-    model = status.model
-    if looks_like_coding(user_text):
-        model = pick_coding_model(status.models, status.model)
+    chosen = resolve_chat_model(model, status.models, status.model)
+    if not (model and model.strip()) and looks_like_coding(user_text):
+        chosen = pick_coding_model(status.models, chosen)
+    model = chosen
 
     messages: list[dict] = [{"role": "system", "content": build_system(user_text)}]
     messages.extend(window_messages(history))

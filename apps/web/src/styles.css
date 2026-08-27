@@ -230,6 +230,49 @@ a {
   padding: 8px 12px;
 }
 
+.model-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 10px;
+  border-radius: 10px;
+}
+
+.model-picker:hover {
+  background: #2f2f2f;
+}
+
+.model-picker .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+}
+
+.model-picker .dot.ok {
+  background: var(--ok);
+}
+
+.model-picker select {
+  appearance: none;
+  border: 0;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23ececec' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 8px center;
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  padding: 6px 28px 6px 0;
+  outline: none;
+  max-width: min(52vw, 320px);
+  cursor: pointer;
+}
+
+.model-picker select:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 .model-chip {
   display: inline-flex;
   align-items: center;

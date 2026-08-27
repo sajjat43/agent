@@ -15,6 +15,17 @@ PROBE_URLS = (
 )
 
 
+def _local_async_client(**kwargs: Any) -> httpx.AsyncClient:
+    # Cursor/IDE HTTP_PROXY would otherwise intercept 127.0.0.1 and hide Ollama.
+    kwargs.setdefault("trust_env", False)
+    return httpx.AsyncClient(**kwargs)
+
+
+def _local_client(**kwargs: Any) -> httpx.Client:
+    kwargs.setdefault("trust_env", False)
+    return httpx.Client(**kwargs)
+
+
 @dataclass
 class LLMStatus:
     reachable: bool
@@ -48,6 +59,31 @@ async def _list_models(client: httpx.AsyncClient, base_url: str) -> list[str]:
     return names
 
 
+def is_chat_model(name: str) -> bool:
+    lowered = name.lower()
+    return "embed" not in lowered and "whisper" not in lowered
+
+
+def chat_models(names: list[str]) -> list[str]:
+    return [name for name in names if is_chat_model(name)]
+
+
+def resolve_chat_model(requested: str | None, available: list[str], fallback: str) -> str:
+    chats = chat_models(available) or available
+    wanted = (requested or "").strip()
+    if not wanted:
+        return fallback or (chats[0] if chats else "")
+    if not is_chat_model(wanted):
+        return fallback or (chats[0] if chats else wanted)
+    if wanted in available:
+        return wanted
+    stem = wanted.removesuffix(":latest")
+    for name in available:
+        if name.removesuffix(":latest") == stem:
+            return name
+    return wanted
+
+
 def _pick_model(available: list[str], preferred: str) -> str:
     if preferred and (not available or preferred in available):
         return preferred
@@ -72,8 +108,8 @@ async def probe_llm() -> LLMStatus:
     else:
         candidates.extend(PROBE_URLS)
 
-    last_error = "No local OpenAI-compatible server responded."
-    async with httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=1.5)) as client:
+    errors: list[str] = []
+    async with _local_async_client(timeout=httpx.Timeout(3.0, connect=1.5)) as client:
         for base in candidates:
             try:
                 models = await _list_models(client, base)
@@ -90,7 +126,7 @@ async def probe_llm() -> LLMStatus:
                     )
                 model = _pick_model(models, settings.llm_model.strip())
                 if not model:
-                    last_error = f"{base} listed models but none are usable for chat."
+                    errors.append(f"{base} listed models but none are usable for chat.")
                     continue
                 return LLMStatus(
                     reachable=True,
@@ -100,14 +136,14 @@ async def probe_llm() -> LLMStatus:
                     backend=_backend_name(base),
                 )
             except Exception as exc:  # noqa: BLE001 — probe every candidate
-                last_error = f"{base}: {exc}"
+                errors.append(f"{base}: {exc}")
                 continue
 
     return LLMStatus(
         reachable=False,
         base_url=candidates[0] if candidates else "",
         model=settings.llm_model.strip(),
-        error=last_error,
+        error="; ".join(errors) or "No local OpenAI-compatible server responded.",
     )
 
 
@@ -144,7 +180,7 @@ async def stream_chat(
     }
     url = f"{base_url.rstrip('/')}/chat/completions"
     timeout = httpx.Timeout(None, connect=5.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with _local_async_client(timeout=timeout) as client:
         async with client.stream("POST", url, headers=headers, json=body) as response:
             if response.status_code >= 400:
                 error_body = (await response.aread()).decode("utf-8", errors="replace")
@@ -192,7 +228,7 @@ async def complete_chat(
         body["tools"] = tools
         body["tool_choice"] = "auto"
     url = f"{base_url.rstrip('/')}/chat/completions"
-    async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=5.0)) as client:
+    async with _local_async_client(timeout=httpx.Timeout(180.0, connect=5.0)) as client:
         response = await client.post(url, headers=headers, json=body)
         if response.status_code >= 400:
             raise RuntimeError(
@@ -222,7 +258,7 @@ def embed_texts_sync(texts: list[str]) -> list[list[float]]:
         "Authorization": f"Bearer {settings.llm_api_key or 'local'}",
         "Content-Type": "application/json",
     }
-    with httpx.Client(timeout=60.0) as client:
+    with _local_client(timeout=60.0) as client:
         response = client.post(
             f"{base}/embeddings",
             headers=headers,

@@ -57,7 +57,9 @@ def configured_model_ids() -> list[str]:
     models = data.get("models") or {}
     ids = []
     for spec in models.values():
-        served = (spec or {}).get("served_id")
+        if not isinstance(spec, dict):
+            continue
+        served = spec.get("served_id")
         if served:
             ids.append(served)
     default = data.get("default") or ""

@@ -25,3 +25,8 @@ models:
     served_id: qwen3-coder:14b
     role: coding
     notes: Phase 4+ — swap in, do not load beside the daily model.
+  
+  qwen3-coder-30b:
+    served_id: qwen3-coder:30b
+    role: coding
+    notes: 30B coder. Heavy on 24 GB RAM; pick it from the chat dropdown when needed.

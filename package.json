@@ -1,0 +1,9 @@
+{
+  "name": "personal-agent",
+  "private": true,
+  "scripts": {
+    "dev": "bash scripts/dev.sh",
+    "setup": "bash scripts/setup.sh",
+    "backup": "bash scripts/backup.sh"
+  }
+}

@@ -68,3 +68,13 @@ def test_sandbox_maps_workspace_prefix():
 def test_run_python_in_workspace():
     output = run_python(code="print(21 * 2)")
     assert "42" in output
+
+
+def test_resolve_chat_model_prefers_requested():
+    from agent.llm import resolve_chat_model
+
+    available = ["nomic-embed-text:latest", "qwen3:4b", "qwen3-coder:30b"]
+    assert resolve_chat_model("qwen3-coder:30b", available, "qwen3:4b") == "qwen3-coder:30b"
+    assert resolve_chat_model("qwen3:4b", available, "qwen3-coder:30b") == "qwen3:4b"
+    assert resolve_chat_model("nomic-embed-text", available, "qwen3:4b") == "qwen3:4b"
+    assert resolve_chat_model(None, available, "qwen3:4b") == "qwen3:4b"

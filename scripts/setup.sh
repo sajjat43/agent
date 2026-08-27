@@ -31,7 +31,7 @@ Personal Agent is installed.
   ollama serve
   ollama pull qwen3:4b
   ollama pull nomic-embed-text
-  ./scripts/dev.sh
+  npm run dev
 
 Open http://127.0.0.1:5173
 

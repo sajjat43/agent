@@ -28,6 +28,28 @@ function groupLabel(iso: string): string {
   return "Older";
 }
 
+const MODEL_KEY = "agent.selectedModel";
+
+function isChatModel(name: string): boolean {
+  const lowered = name.toLowerCase();
+  return !lowered.includes("embed") && !lowered.includes("whisper");
+}
+
+function chatModelList(health: Health | null): string[] {
+  const listed = health?.llm.chat_models?.length
+    ? health.llm.chat_models
+    : (health?.llm.models ?? []).filter(isChatModel);
+  return listed;
+}
+
+function readStoredModel(): string {
+  try {
+    return localStorage.getItem(MODEL_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -43,6 +65,7 @@ export default function App() {
     typeof window === "undefined" ? true : window.innerWidth > 860,
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [selectedModel, setSelectedModel] = useState(readStoredModel);
   const fileInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -54,6 +77,7 @@ export default function App() {
       ? health.llm.error || "Start Ollama and pull a model to chat."
       : null;
   const docs = health?.capabilities?.documents ?? 0;
+  const models = useMemo(() => chatModelList(health), [health]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -141,6 +165,27 @@ export default function App() {
     node.style.height = "auto";
     node.style.height = `${Math.min(node.scrollHeight, 200)}px`;
   }, [draft]);
+
+  useEffect(() => {
+    if (!models.length) return;
+    setSelectedModel((current) => {
+      if (current && models.includes(current)) return current;
+      const stem = current.replace(/:latest$/, "");
+      const match = models.find((name) => name.replace(/:latest$/, "") === stem);
+      if (match) return match;
+      if (health?.llm.model && models.includes(health.llm.model)) return health.llm.model;
+      return models[0];
+    });
+  }, [models, health?.llm.model]);
+
+  useEffect(() => {
+    if (!selectedModel) return;
+    try {
+      localStorage.setItem(MODEL_KEY, selectedModel);
+    } catch {
+      /* ignore */
+    }
+  }, [selectedModel]);
 
   async function onNewChat() {
     const created = await createConversation();
@@ -240,6 +285,7 @@ export default function App() {
           },
         },
         controller.signal,
+        selectedModel,
       );
     } catch (err) {
       if ((err as { name?: string }).name !== "AbortError") {
@@ -283,7 +329,7 @@ export default function App() {
       <div className="boot-error">
         <h1>API is not running</h1>
         <p>
-          Start the backend from the repo root with <code>./scripts/dev.sh</code>, then
+          Start the backend from the repo root with <code>npm run dev</code>, then
           reload this page.
         </p>
         <p>{bootError}</p>
@@ -378,10 +424,25 @@ export default function App() {
           <button className="icon-btn menu-btn" type="button" aria-label="Open sidebar" onClick={() => setSidebarOpen(true)}>
             <PanelIcon />
           </button>
-          <button className="model-chip" type="button" onClick={() => refreshHealth().catch(setCaught(setError))}>
+          <label className="model-picker">
             <span className={llmReady ? "dot ok" : "dot"} />
-            {health?.llm.model || "Agent"}
-          </button>
+            <select
+              aria-label="Model"
+              value={selectedModel}
+              disabled={busy || models.length === 0}
+              onChange={(event) => setSelectedModel(event.target.value)}
+            >
+              {models.length === 0 && <option value="">{health?.llm.model || "No model"}</option>}
+              {selectedModel && !models.includes(selectedModel) ? (
+                <option value={selectedModel}>{selectedModel}</option>
+              ) : null}
+              {models.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
           <div className="top-spacer" />
           <button className="icon-btn" type="button" aria-label="New chat" onClick={() => onNewChat().catch(setCaught(setError))}>
             <EditIcon />

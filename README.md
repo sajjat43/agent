@@ -9,7 +9,7 @@ Local-first personal AI for Apple Silicon. Phases 1–7 are in this repo: chat, 
 ollama serve
 ollama pull qwen3:4b            # or qwen3:8b / qwen3:14b
 ollama pull nomic-embed-text    # embeddings for RAG
-./scripts/dev.sh
+npm run dev
 ```
 
 Open [http://127.0.0.1:5173](http://127.0.0.1:5173). API: [http://127.0.0.1:8000/api/docs](http://127.0.0.1:8000/api/docs).

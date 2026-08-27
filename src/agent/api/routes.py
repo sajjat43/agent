@@ -16,7 +16,7 @@ from agent import PHASE
 from agent.config import get_settings
 from agent.core.loop import run_agent
 from agent.db import Conversation, Message, get_db, utcnow
-from agent.llm import probe_llm
+from agent.llm import chat_models, probe_llm
 from agent.memory.store import forget, list_facts, remember
 from agent.rag.ingest import ingest_path, ingest_vault, list_chunks
 from agent.security.paths import vault_root
@@ -50,6 +50,7 @@ class RenameIn(BaseModel):
 
 class ChatIn(BaseModel):
     content: str = Field(min_length=1, max_length=32000)
+    model: str | None = Field(default=None, max_length=120)
 
 
 class RememberIn(BaseModel):
@@ -92,6 +93,7 @@ async def health():
             "backend": status.backend,
             "model": status.model,
             "models": status.models,
+            "chat_models": chat_models(status.models),
             "error": status.error,
         },
         "capabilities": {
@@ -192,6 +194,7 @@ async def _chat_events(
     conversation_id: str,
     user_text: str,
     db: Session,
+    model: str | None = None,
 ) -> AsyncIterator[str]:
     row = db.scalar(
         select(Conversation)
@@ -252,6 +255,7 @@ async def _chat_events(
             history=history,
             status=status,
             api_key=settings.llm_api_key,
+            model=model,
         ):
             kind = event.get("type")
             if kind == "tool":
@@ -310,7 +314,7 @@ async def send_message(
     db: Session = Depends(get_db),
 ):
     return StreamingResponse(
-        _chat_events(conversation_id, body.content.strip(), db),
+        _chat_events(conversation_id, body.content.strip(), db, body.model),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
