@@ -1,0 +1,642 @@
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChatMessage,
+  Conversation,
+  Health,
+  ToolTrace,
+  createConversation,
+  deleteConversation,
+  getConversation,
+  getHealth,
+  ingestVault,
+  listConversations,
+  sendMessage,
+  speak,
+  uploadDocument,
+} from "./api";
+import { Markdown } from "./Markdown";
+
+function groupLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "Chats";
+  const now = new Date();
+  const start = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diff = start(now) - start(date);
+  if (diff === 0) return "Today";
+  if (diff === 86400000) return "Yesterday";
+  if (diff < 7 * 86400000) return "Previous 7 days";
+  return "Older";
+}
+
+export default function App() {
+  const [health, setHealth] = useState<Health | null>(null);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth > 860,
+  );
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const llmReady = Boolean(health?.llm.reachable && health.llm.model);
+  const setupMessage =
+    health && !llmReady
+      ? health.llm.error || "Start Ollama and pull a model to chat."
+      : null;
+  const docs = health?.capabilities?.documents ?? 0;
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return conversations;
+    return conversations.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) || item.preview.toLowerCase().includes(q),
+    );
+  }, [conversations, query]);
+
+  const grouped = useMemo(() => {
+    const buckets: { label: string; items: Conversation[] }[] = [];
+    for (const item of filtered) {
+      const label = groupLabel(item.updated_at || item.created_at);
+      const last = buckets[buckets.length - 1];
+      if (last && last.label === label) last.items.push(item);
+      else buckets.push({ label, items: [item] });
+    }
+    return buckets;
+  }, [filtered]);
+
+  const refreshHealth = useCallback(async () => {
+    const next = await getHealth();
+    setHealth(next);
+    return next;
+  }, []);
+
+  const refreshList = useCallback(async () => {
+    const rows = await listConversations();
+    setConversations(rows);
+    return rows;
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [, rows] = await Promise.all([refreshHealth(), refreshList()]);
+        if (cancelled) return;
+        if (rows.length) setActiveId(rows[0].id);
+      } catch (err) {
+        if (!cancelled) {
+          setBootError(err instanceof Error ? err.message : "Could not reach the API.");
+        }
+      }
+    })();
+    const timer = window.setInterval(() => {
+      refreshHealth().catch(() => undefined);
+    }, 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [refreshHealth, refreshList]);
+
+  useEffect(() => {
+    if (!activeId) {
+      setMessages([]);
+      return;
+    }
+    let cancelled = false;
+    getConversation(activeId)
+      .then((detail) => {
+        if (!cancelled) setMessages(detail.messages);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load conversation.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId]);
+
+  useEffect(() => {
+    const node = scroller.current;
+    if (!node) return;
+    node.scrollTo({ top: node.scrollHeight, behavior: busy ? "auto" : "smooth" });
+  }, [messages, busy]);
+
+  useEffect(() => {
+    const node = textarea.current;
+    if (!node) return;
+    node.style.height = "auto";
+    node.style.height = `${Math.min(node.scrollHeight, 200)}px`;
+  }, [draft]);
+
+  async function onNewChat() {
+    const created = await createConversation();
+    setConversations((current) => [created, ...current]);
+    setActiveId(created.id);
+    setMessages([]);
+    setError(null);
+    closeMobileSidebar();
+    textarea.current?.focus();
+  }
+
+  function closeMobileSidebar() {
+    if (window.matchMedia("(max-width: 860px)").matches) {
+      setSidebarOpen(false);
+    }
+  }
+
+  async function onDelete(id: string) {
+    await deleteConversation(id);
+    const rows = await refreshList();
+    if (activeId === id) setActiveId(rows[0]?.id ?? null);
+  }
+
+  function appendTool(trace: ToolTrace) {
+    setMessages((current) => {
+      const next = [...current];
+      const last = next[next.length - 1];
+      if (!last || last.role !== "assistant") return current;
+      next[next.length - 1] = { ...last, tools: [...(last.tools || []), trace] };
+      return next;
+    });
+  }
+
+  async function submitText(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed || busy) return;
+
+    let conversationId = activeId;
+    if (!conversationId) {
+      const created = await createConversation();
+      setConversations((current) => [created, ...current]);
+      conversationId = created.id;
+      setActiveId(created.id);
+    }
+
+    setDraft("");
+    setBusy(true);
+    setError(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      await sendMessage(
+        conversationId,
+        trimmed,
+        {
+          onUser(message, title) {
+            setMessages((current) => [...current, message]);
+            setConversations((current) =>
+              current.map((item) =>
+                item.id === conversationId
+                  ? { ...item, title, preview: trimmed.slice(0, 80), updated_at: message.created_at }
+                  : item,
+              ),
+            );
+          },
+          onAssistantStart(id) {
+            setMessages((current) => [
+              ...current,
+              {
+                id,
+                role: "assistant",
+                content: "",
+                created_at: new Date().toISOString(),
+                tools: [],
+              },
+            ]);
+          },
+          onTool(trace) {
+            appendTool(trace);
+          },
+          onToken(token) {
+            setMessages((current) => {
+              const next = [...current];
+              const last = next[next.length - 1];
+              if (!last || last.role !== "assistant") return current;
+              next[next.length - 1] = { ...last, content: last.content + token };
+              return next;
+            });
+          },
+          onDone() {
+            refreshList().catch(() => undefined);
+            refreshHealth().catch(() => undefined);
+          },
+          onError(message) {
+            setError(message);
+          },
+        },
+        controller.signal,
+      );
+    } catch (err) {
+      if ((err as { name?: string }).name !== "AbortError") {
+        setError(err instanceof Error ? err.message : "Send failed.");
+      }
+    } finally {
+      setBusy(false);
+      abortRef.current = null;
+    }
+  }
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    await submitText(draft);
+  }
+
+  async function onIngest() {
+    const result = await ingestVault();
+    setNotice(`Indexed ${result.files} files / ${result.chunks} chunks`);
+    await refreshHealth();
+    window.setTimeout(() => setNotice(null), 2500);
+  }
+
+  async function onUpload(file: File) {
+    await uploadDocument(file);
+    await onIngest();
+  }
+
+  async function onSpeak(content: string) {
+    await speak(content);
+  }
+
+  async function onCopy(id: string, content: string) {
+    await navigator.clipboard.writeText(content);
+    setCopiedId(id);
+    window.setTimeout(() => setCopiedId((current) => (current === id ? null : current)), 1500);
+  }
+
+  if (bootError) {
+    return (
+      <div className="boot-error">
+        <h1>API is not running</h1>
+        <p>
+          Start the backend from the repo root with <code>./scripts/dev.sh</code>, then
+          reload this page.
+        </p>
+        <p>{bootError}</p>
+      </div>
+    );
+  }
+
+  const lastAssistant = [...messages].reverse().find((item) => item.role === "assistant");
+  const streamingId = busy ? lastAssistant?.id : null;
+
+  return (
+    <div className={sidebarOpen ? "shell" : "shell collapsed"}>
+      {sidebarOpen ? (
+        <button className="scrim" type="button" aria-label="Close sidebar" onClick={() => setSidebarOpen(false)} />
+      ) : null}
+
+      <aside className={sidebarOpen ? "sidebar open" : "sidebar closed"}>
+        <div className="sidebar-top">
+          <button className="icon-btn" type="button" aria-label="Close sidebar" onClick={() => setSidebarOpen(false)}>
+            <PanelIcon />
+          </button>
+        </div>
+        <button className="sidebar-link" type="button" onClick={() => onNewChat().catch(setCaught(setError))}>
+          <EditIcon />
+          New chat
+        </button>
+        <div className="sidebar-search">
+          <div className="search-wrap">
+            <SearchIcon />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search chats"
+            />
+          </div>
+        </div>
+        <div className="side-scroll">
+          {filtered.length === 0 && <div className="empty-side">No chats yet</div>}
+          {grouped.map((group) => (
+            <section key={group.label}>
+              <div className="side-label">{group.label}</div>
+              {group.items.map((item) => (
+                <div key={item.id} className={item.id === activeId ? "thread active" : "thread"}>
+                  <button
+                    type="button"
+                    className="thread-main"
+                    onClick={() => {
+                      setActiveId(item.id);
+                      closeMobileSidebar();
+                    }}
+                  >
+                    <ChatIcon />
+                    <span className="thread-title">{item.title || "New chat"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="thread-x"
+                    aria-label={`Delete ${item.title}`}
+                    onClick={() => onDelete(item.id).catch(setCaught(setError))}
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
+              ))}
+            </section>
+          ))}
+        </div>
+        <div className="sidebar-footer">
+          <button className="sidebar-link" type="button" onClick={() => onIngest().catch(setCaught(setError))}>
+            <FolderIcon />
+            Index vault ({docs})
+          </button>
+          <button className="sidebar-link" type="button" onClick={() => fileInput.current?.click()}>
+            <PlusIcon />
+            Add document
+          </button>
+          <input
+            ref={fileInput}
+            className="hidden-file"
+            type="file"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) onUpload(file).catch(setCaught(setError));
+              event.target.value = "";
+            }}
+          />
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <button className="icon-btn menu-btn" type="button" aria-label="Open sidebar" onClick={() => setSidebarOpen(true)}>
+            <PanelIcon />
+          </button>
+          <button className="model-chip" type="button" onClick={() => refreshHealth().catch(setCaught(setError))}>
+            <span className={llmReady ? "dot ok" : "dot"} />
+            {health?.llm.model || "Agent"}
+          </button>
+          <div className="top-spacer" />
+          <button className="icon-btn" type="button" aria-label="New chat" onClick={() => onNewChat().catch(setCaught(setError))}>
+            <EditIcon />
+          </button>
+        </header>
+
+        {(error || setupMessage || notice) && (
+          <div className="banner" role="status">
+            <div>
+              <strong>{notice ? "Vault" : error ? "Request failed" : "Local model not ready"}</strong>
+              <p>{notice || error || setupMessage}</p>
+            </div>
+            {!notice && (
+              <button type="button" className="ghost" onClick={() => refreshHealth().catch(setCaught(setError))}>
+                Recheck
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="transcript" ref={scroller}>
+          <div className="transcript-inner">
+            {messages.length === 0 && (
+              <div className="placeholder">
+                <h1>What can I help with?</h1>
+                <p>Ask anything, search your vault, or have it write and run code locally.</p>
+                <div className="chips">
+                  {[
+                    "Write a Python script that prints the first 20 Fibonacci numbers and run it.",
+                    "What do you remember about me?",
+                    "Search my documents for setup notes.",
+                  ].map((prompt) => (
+                    <button key={prompt} className="chip" type="button" onClick={() => submitText(prompt)}>
+                      {prompt.length > 42 ? `${prompt.slice(0, 42)}…` : prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {messages.map((message) => {
+              if (message.role === "user") {
+                return (
+                  <div key={message.id} className="turn user">
+                    <div className="user-bubble">{message.content}</div>
+                  </div>
+                );
+              }
+              const streaming = message.id === streamingId;
+              const thinking = streaming && !message.content && !(message.tools && message.tools.length);
+              return (
+                <div key={message.id} className="turn assistant">
+                  <div className={thinking ? "avatar thinking" : "avatar"} aria-hidden="true">
+                    <SparkleIcon />
+                  </div>
+                  <div className="assistant-body">
+                    {message.tools?.map((trace, index) => (
+                      <span key={`${message.id}-tool-${index}`} className="tool-chip">
+                        {trace.kind === "call" ? "Using" : "Done"} {trace.name}
+                        {trace.detail ? ` · ${trace.detail}` : ""}
+                      </span>
+                    ))}
+                    {thinking ? (
+                      <div className="thinking" aria-label="Thinking">
+                        <span />
+                        <span />
+                        <span />
+                      </div>
+                    ) : (
+                      <Markdown text={message.content} streaming={streaming} />
+                    )}
+                    {!streaming && message.content ? (
+                      <div className="msg-actions">
+                        <button
+                          type="button"
+                          aria-label="Copy"
+                          onClick={() => onCopy(message.id, message.content).catch(setCaught(setError))}
+                        >
+                          {copiedId === message.id ? <CheckIcon /> : <CopyIcon />}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Speak"
+                          onClick={() => onSpeak(message.content).catch(setCaught(setError))}
+                        >
+                          <SpeakerIcon />
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="composer-wrap">
+          <form className="composer-inner" onSubmit={onSubmit}>
+            <div className="composer">
+              <button
+                className="icon-btn"
+                type="button"
+                aria-label="Add document"
+                onClick={() => fileInput.current?.click()}
+              >
+                <PlusIcon />
+              </button>
+              <textarea
+                ref={textarea}
+                value={draft}
+                rows={1}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    event.currentTarget.form?.requestSubmit();
+                  }
+                }}
+                placeholder="Ask anything"
+                disabled={busy}
+              />
+              {busy ? (
+                <button
+                  className="send stop"
+                  type="button"
+                  aria-label="Stop"
+                  onClick={() => abortRef.current?.abort()}
+                >
+                  <StopIcon />
+                </button>
+              ) : (
+                <button className="send" type="submit" disabled={!draft.trim()} aria-label="Send">
+                  <ArrowUpIcon />
+                </button>
+              )}
+            </div>
+            <div className="hint">Local agent · Enter to send · Shift+Enter for a new line</div>
+          </form>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function setCaught(setter: (value: string) => void) {
+  return (err: unknown) => setter(err instanceof Error ? err.message : "Request failed.");
+}
+
+function PanelIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </svg>
+  );
+}
+
+function EditIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
+function SearchIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <circle cx="11" cy="11" r="7" />
+      <path d="M20 20l-3.5-3.5" />
+    </svg>
+  );
+}
+
+function ChatIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 4V6Z" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M4 7h16" />
+      <path d="M9 7V5h6v2" />
+      <path d="M7 7l1 13h8l1-13" />
+    </svg>
+  );
+}
+
+function FolderIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+function SparkleIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M12 2l1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8Z" />
+    </svg>
+  );
+}
+
+function CopyIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15V5h10" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M5 12l5 5L20 7" />
+    </svg>
+  );
+}
+
+function SpeakerIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M4 10v4h4l5 4V6l-5 4H4Z" />
+      <path d="M16 9a4 4 0 0 1 0 6" />
+    </svg>
+  );
+}
+
+function ArrowUpIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+      <path d="M12 19V6" />
+      <path d="M6 12l6-6 6 6" />
+    </svg>
+  );
+}
+
+function StopIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+    </svg>
+  );
+}

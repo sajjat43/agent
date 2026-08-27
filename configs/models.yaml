@@ -1,0 +1,27 @@
+# Phase 1: chat models only. Embeddings and specialists arrive later.
+#
+# `served_id` is what Ollama / llama.cpp / LM Studio expect.
+# Leave `default` empty to use whichever model the local server reports first.
+
+default: ""
+
+models:
+  qwen3-14b:
+    served_id: qwen3:14b
+    role: daily
+    notes: Primary chat + tools model once pulled (~9 GB).
+
+  qwen3-8b:
+    served_id: qwen3:8b
+    role: fast
+    notes: Daily driver if 14B is too heavy with other apps open.
+
+  qwen3-4b:
+    served_id: qwen3:4b
+    role: starter
+    notes: Small enough to pull quickly on 24 GB. Upgrade to 8B/14B when ready.
+
+  qwen3-coder-14b:
+    served_id: qwen3-coder:14b
+    role: coding
+    notes: Phase 4+ — swap in, do not load beside the daily model.

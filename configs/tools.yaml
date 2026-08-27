@@ -1,0 +1,25 @@
+allowed_roots:
+  - data/workspace
+  - data/vault
+python_timeout_sec: 30
+command_timeout_sec: 30
+allowed_commands:
+  - python
+  - python3
+  - pytest
+  - pip
+  - ls
+  - mkdir
+  - cat
+  - git
+  - node
+  - npm
+  - npx
+  - rg
+  - grep
+  - wc
+  - head
+  - tail
+searxng_url: ""
+embed_model: nomic-embed-text
+max_tool_rounds: 12
