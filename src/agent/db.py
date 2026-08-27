@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, create_engine
+from sqlalchemy import DateTime, ForeignKey, String, Text, create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 from agent.config import get_settings
@@ -41,6 +41,7 @@ class Message(Base):
     )
     role: Mapped[str] = mapped_column(String(32))
     content: Mapped[str] = mapped_column(Text, default="")
+    attachments: Mapped[str] = mapped_column(Text, default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")
@@ -66,7 +67,18 @@ def get_engine():
         )
         SessionLocal = sessionmaker(bind=_engine, autoflush=False, autocommit=False)
         Base.metadata.create_all(_engine)
+        _ensure_columns(_engine)
     return _engine
+
+
+def _ensure_columns(engine) -> None:
+    inspector = inspect(engine)
+    if "messages" not in inspector.get_table_names():
+        return
+    cols = {column["name"] for column in inspector.get_columns("messages")}
+    if "attachments" not in cols:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE messages ADD COLUMN attachments TEXT DEFAULT '[]'"))
 
 
 def get_db():

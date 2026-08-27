@@ -8,6 +8,7 @@ export type Health = {
     model: string;
     models: string[];
     chat_models?: string[];
+    vision_models?: string[];
     error: string | null;
   };
   capabilities?: {
@@ -19,6 +20,7 @@ export type Health = {
     voice_tts: boolean;
     voice_stt: boolean;
     documents: number;
+    vision?: boolean;
     playbooks?: { id: string; title: string; summary: string }[];
   };
 };
@@ -44,6 +46,7 @@ export type ChatMessage = {
   created_at: string;
   tools?: ToolTrace[];
   model?: string;
+  images?: { url: string; name: string }[];
 };
 
 export type ConversationDetail = Conversation & {
@@ -95,11 +98,12 @@ export async function ingestVault(): Promise<{ files: number; chunks: number }> 
   return response.json();
 }
 
-export async function uploadDocument(file: File): Promise<void> {
+export async function uploadDocument(file: File): Promise<{ path: string; chunks: number; name?: string }> {
   const body = new FormData();
   body.append("file", file);
   const response = await fetch("/api/rag/upload", { method: "POST", body });
   if (!response.ok) throw new Error(await parseError(response));
+  return response.json();
 }
 
 export async function speak(text: string): Promise<void> {
@@ -127,6 +131,7 @@ export async function sendMessage(
   signal?: AbortSignal,
   model?: string,
   playbooks?: string[],
+  images?: { name: string; mime: string; data: string }[],
 ): Promise<void> {
   const response = await fetch(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
@@ -135,6 +140,7 @@ export async function sendMessage(
       content,
       model: model || undefined,
       playbooks: playbooks?.length ? playbooks : undefined,
+      images: images?.length ? images : undefined,
     }),
     signal,
   });
@@ -159,31 +165,43 @@ export async function sendMessage(
         .map((part) => part.slice(5).trim())
         .join("");
       if (!line) continue;
-      const event = JSON.parse(line) as Record<string, string>;
+      const event = JSON.parse(line) as {
+        type: string;
+        id?: string;
+        content?: string;
+        created_at?: string;
+        title?: string;
+        name?: string;
+        detail?: string;
+        model?: string;
+        message?: string;
+        images?: { url: string; name: string }[];
+      };
       if (event.type === "user") {
         handlers.onUser(
           {
-            id: event.id,
+            id: event.id || "",
             role: "user",
-            content: event.content,
-            created_at: event.created_at,
+            content: event.content || "",
+            created_at: event.created_at || new Date().toISOString(),
+            images: event.images,
           },
-          event.title,
+          event.title || "",
         );
       } else if (event.type === "assistant_start") {
-        handlers.onAssistantStart(event.id);
+        handlers.onAssistantStart(event.id || "");
       } else if (event.type === "tool" || event.type === "tool_result") {
         handlers.onTool({
-          name: event.name,
-          detail: event.detail,
+          name: event.name || "tool",
+          detail: event.detail || "",
           kind: event.type === "tool" ? "call" : "result",
         });
       } else if (event.type === "token") {
-        handlers.onToken(event.content);
+        handlers.onToken(event.content || "");
       } else if (event.type === "done") {
-        handlers.onDone(event.content, event.model);
+        handlers.onDone(event.content || "", event.model || "");
       } else if (event.type === "error") {
-        handlers.onError(event.message);
+        handlers.onError(event.message || "Request failed.");
       }
     }
   }

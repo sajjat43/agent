@@ -62,6 +62,36 @@ function readStoredPlaybooks(): string[] {
   }
 }
 
+type PendingImage = {
+  id: string;
+  name: string;
+  mime: string;
+  data: string;
+  dataUrl: string;
+};
+
+const MAX_CHAT_IMAGES = 4;
+const MAX_CHAT_IMAGE_BYTES = 8 * 1024 * 1024;
+
+function fileToPending(file: File): Promise<PendingImage> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      const comma = dataUrl.indexOf(",");
+      resolve({
+        id: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(16).slice(2)}`,
+        name: file.name || "image.png",
+        mime: file.type || "image/png",
+        data: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
+        dataUrl,
+      });
+    };
+    reader.onerror = () => reject(reader.error || new Error("Could not read image."));
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -84,9 +114,11 @@ export default function App() {
   const activePlaybooksRef = useRef(activePlaybooks);
   activePlaybooksRef.current = activePlaybooks;
   const fileInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const [pendingImages, setPendingImages] = useState<PendingImage[]>([]);
 
   const llmReady = Boolean(health?.llm.reachable && health.llm.model);
   const setupMessage =
@@ -224,6 +256,7 @@ export default function App() {
     setConversations((current) => [created, ...current]);
     setActiveId(created.id);
     setMessages([]);
+    setPendingImages([]);
     setError(null);
     closeMobileSidebar();
     textarea.current?.focus();
@@ -251,9 +284,9 @@ export default function App() {
     });
   }
 
-  async function submitText(text: string) {
+  async function submitText(text: string, images: PendingImage[] = pendingImages) {
     const trimmed = text.trim();
-    if (!trimmed || busy) return;
+    if ((!trimmed && images.length === 0) || busy) return;
 
     let conversationId = activeId;
     if (!conversationId) {
@@ -264,6 +297,7 @@ export default function App() {
     }
 
     setDraft("");
+    setPendingImages([]);
     setBusy(true);
     setError(null);
     const controller = new AbortController();
@@ -326,6 +360,7 @@ export default function App() {
         controller.signal,
         selectedModelRef.current,
         activePlaybooksRef.current,
+        images.map(({ name, mime, data }) => ({ name, mime, data })),
       );
     } catch (err) {
       if ((err as { name?: string }).name !== "AbortError") {
@@ -339,7 +374,27 @@ export default function App() {
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
-    await submitText(draft);
+    await submitText(draft, pendingImages);
+  }
+
+  async function addChatImage(file: File) {
+    if (!file.type.startsWith("image/")) {
+      setError("Attach a PNG, JPEG, GIF, or WebP image.");
+      return;
+    }
+    if (file.size > MAX_CHAT_IMAGE_BYTES) {
+      setError("Each image must be 8 MB or smaller.");
+      return;
+    }
+    if (pendingImages.length >= MAX_CHAT_IMAGES) {
+      setError(`Attach at most ${MAX_CHAT_IMAGES} images.`);
+      return;
+    }
+    const pending = await fileToPending(file);
+    setPendingImages((current) =>
+      current.length >= MAX_CHAT_IMAGES ? current : [...current, pending],
+    );
+    setError(null);
   }
 
   async function onIngest() {
@@ -350,8 +405,10 @@ export default function App() {
   }
 
   async function onUpload(file: File) {
-    await uploadDocument(file);
-    await onIngest();
+    const saved = await uploadDocument(file);
+    setNotice(`Saved ${saved.name || file.name}`);
+    await refreshHealth();
+    window.setTimeout(() => setNotice(null), 2500);
   }
 
   async function onSpeak(content: string) {
@@ -515,7 +572,7 @@ export default function App() {
                     "What do you remember about me?",
                     "Search my documents for setup notes.",
                   ].map((prompt) => (
-                    <button key={prompt} className="chip" type="button" onClick={() => submitText(prompt)}>
+                    <button key={prompt} className="chip" type="button" onClick={() => submitText(prompt, [])}>
                       {prompt.length > 42 ? `${prompt.slice(0, 42)}…` : prompt}
                     </button>
                   ))}
@@ -526,7 +583,16 @@ export default function App() {
               if (message.role === "user") {
                 return (
                   <div key={message.id} className="turn user">
-                    <div className="user-bubble">{message.content}</div>
+                    <div className="user-bubble">
+                      {message.images && message.images.length > 0 ? (
+                        <div className="user-images">
+                          {message.images.map((image) => (
+                            <img key={image.url} src={image.url} alt={image.name} />
+                          ))}
+                        </div>
+                      ) : null}
+                      {message.content ? <div>{message.content}</div> : null}
+                    </div>
                   </div>
                 );
               }
@@ -608,26 +674,67 @@ export default function App() {
               </div>
             )}
             <div className="composer">
+              {pendingImages.length > 0 ? (
+                <div className="attach-row">
+                  {pendingImages.map((image) => (
+                    <div key={image.id} className="attach-thumb">
+                      <img src={image.dataUrl} alt={image.name} />
+                      <button
+                        type="button"
+                        aria-label={`Remove ${image.name}`}
+                        onClick={() =>
+                          setPendingImages((current) => current.filter((item) => item.id !== image.id))
+                        }
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              <div className="composer-row">
               <button
                 className="icon-btn"
                 type="button"
-                aria-label="Add document"
-                onClick={() => fileInput.current?.click()}
+                aria-label="Attach image"
+                onClick={() => imageInput.current?.click()}
               >
                 <PlusIcon />
               </button>
+              <input
+                ref={imageInput}
+                className="hidden-file"
+                type="file"
+                accept="image/*"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) addChatImage(file).catch(setCaught(setError));
+                  event.target.value = "";
+                }}
+              />
               <textarea
                 ref={textarea}
                 value={draft}
                 rows={1}
                 onChange={(event) => setDraft(event.target.value)}
+                onPaste={(event) => {
+                  const items = event.clipboardData?.items;
+                  if (!items) return;
+                  for (const item of items) {
+                    if (item.type.startsWith("image/")) {
+                      event.preventDefault();
+                      const file = item.getAsFile();
+                      if (file) addChatImage(file).catch(setCaught(setError));
+                    }
+                  }
+                }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault();
                     event.currentTarget.form?.requestSubmit();
                   }
                 }}
-                placeholder="Ask anything"
+                placeholder={pendingImages.length ? "Ask about this image" : "Ask anything"}
                 disabled={busy}
               />
               {busy ? (
@@ -640,13 +747,19 @@ export default function App() {
                   <StopIcon />
                 </button>
               ) : (
-                <button className="send" type="submit" disabled={!draft.trim()} aria-label="Send">
+                <button
+                  className="send"
+                  type="submit"
+                  disabled={!draft.trim() && pendingImages.length === 0}
+                  aria-label="Send"
+                >
                   <ArrowUpIcon />
                 </button>
               )}
+              </div>
             </div>
             <div className="hint">
-              Local agent · toggle playbooks or type /fullstack-agent-playbook · Enter to send
+              Local agent · attach an image to analyze it · Enter to send
             </div>
           </form>
         </div>

@@ -137,6 +137,97 @@ def test_merge_written_sources_adds_html_fence():
     assert merge_written_sources(merged, files) == merged
 
 
+def test_read_image_does_not_fail():
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from agent.rag.readers import read_document
+
+    with TemporaryDirectory() as folder:
+        image = Path(folder) / "shot.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 24)
+        text = read_document(image)
+        assert "shot.png" in text
+        assert "Image" in text
+
+
+def test_vision_helpers_and_chat_image_roundtrip():
+    import base64
+
+    from fastapi.testclient import TestClient
+
+    from agent.api.app import create_app
+    from agent.vision import (
+        is_vision_model,
+        multimodal_user_content,
+        resolve_vision_model,
+        save_chat_images,
+        vision_models,
+    )
+
+    assert is_vision_model("qwen2.5vl:3b")
+    assert not is_vision_model("qwen3:4b")
+    assert not is_vision_model("qwen3-coder:30b")
+    assert resolve_vision_model("qwen3:4b", ["qwen3:4b", "qwen2.5vl:3b"], "qwen3:4b") == "qwen2.5vl:3b"
+    assert vision_models(["qwen3:4b", "qwen2.5vl:3b"]) == ["qwen2.5vl:3b"]
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    saved = save_chat_images(
+        [{"name": "shot.png", "mime": "image/png", "data": base64.b64encode(png).decode("ascii")}]
+    )
+    try:
+        content = multimodal_user_content("what is this?", saved)
+        assert isinstance(content, list)
+        assert content[0]["text"] == "what is this?"
+        assert content[1]["type"] == "image_url"
+
+        from agent.core.loop import build_system
+
+        vision_prompt = build_system("what is this?", ["mobile-agent-playbook"], has_images=True)
+        assert "attached image" in vision_prompt.lower() or "Look at the image" in vision_prompt
+        assert "PLAYBOOK" not in vision_prompt
+
+        app = create_app()
+        with TestClient(app) as client:
+            listed = client.get(f"/api/attachments/{saved[0]['id']}")
+            assert listed.status_code == 200
+            created = client.post("/api/conversations")
+            conv_id = created.json()["id"]
+            rejected = client.post(
+                f"/api/conversations/{conv_id}/messages",
+                json={"content": ""},
+            )
+            assert rejected.status_code == 422
+    finally:
+        from agent.vision import attachments_root
+
+        (attachments_root() / saved[0]["id"]).unlink(missing_ok=True)
+
+
+def test_upload_png_does_not_500():
+    from io import BytesIO
+
+    from fastapi.testclient import TestClient
+
+    from agent.api.app import create_app
+    from agent.security.paths import vault_root
+
+    dest = vault_root() / "pytest-upload.png"
+    app = create_app()
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/rag/upload",
+                files={"file": ("pytest-upload.png", BytesIO(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16), "image/png")},
+            )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["name"] == "pytest-upload.png"
+        assert body["chunks"] >= 1
+    finally:
+        dest.unlink(missing_ok=True)
+
+
 def test_playbook_slash_and_catalog():
     from agent.playbooks import load_text, parse_slash, resolve
 

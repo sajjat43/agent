@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -21,6 +21,16 @@ from agent.memory.store import forget, list_facts, remember
 from agent.playbooks import public_catalog, resolve as resolve_playbooks
 from agent.rag.ingest import ingest_path, ingest_vault, list_chunks
 from agent.security.paths import vault_root
+from agent.vision import (
+    DEFAULT_IMAGE_PROMPT,
+    MAX_IMAGES,
+    attachment_file,
+    dump_attachments,
+    parse_attachments,
+    public_images,
+    save_chat_images,
+    vision_models,
+)
 from agent.voice import mac as voice
 
 router = APIRouter(prefix="/api")
@@ -34,11 +44,17 @@ class ConversationOut(BaseModel):
     preview: str = ""
 
 
+class MessageImageOut(BaseModel):
+    url: str
+    name: str
+
+
 class MessageOut(BaseModel):
     id: str
     role: str
     content: str
     created_at: datetime
+    images: list[MessageImageOut] = Field(default_factory=list)
 
 
 class ConversationDetail(ConversationOut):
@@ -49,10 +65,23 @@ class RenameIn(BaseModel):
     title: str = Field(min_length=1, max_length=200)
 
 
+class ChatImageIn(BaseModel):
+    name: str = Field(default="image.png", max_length=200)
+    mime: str = Field(default="image/png", max_length=80)
+    data: str = Field(min_length=8, max_length=12_000_000)
+
+
 class ChatIn(BaseModel):
-    content: str = Field(min_length=1, max_length=32000)
+    content: str = Field(default="", max_length=32000)
     model: str | None = Field(default=None, max_length=120)
     playbooks: list[str] = Field(default_factory=list)
+    images: list[ChatImageIn] = Field(default_factory=list, max_length=MAX_IMAGES)
+
+    @model_validator(mode="after")
+    def text_or_image(self):
+        if not self.content.strip() and not self.images:
+            raise ValueError("Message needs text or an image.")
+        return self
 
 
 class RememberIn(BaseModel):
@@ -69,7 +98,20 @@ def _preview(conversation: Conversation) -> str:
         if message.role == "user" and message.content.strip():
             text = message.content.strip().replace("\n", " ")
             return text[:80]
+        if message.role == "user" and parse_attachments(getattr(message, "attachments", None)):
+            names = [item["name"] for item in parse_attachments(message.attachments)]
+            return names[0] if names else "Image"
     return ""
+
+
+def _message_out(message: Message) -> MessageOut:
+    return MessageOut(
+        id=message.id,
+        role=message.role,
+        content=message.content,
+        created_at=message.created_at,
+        images=public_images(parse_attachments(getattr(message, "attachments", None))),
+    )
 
 
 def _to_out(conversation: Conversation) -> ConversationOut:
@@ -96,6 +138,7 @@ async def health():
             "model": status.model,
             "models": status.models,
             "chat_models": chat_models(status.models),
+            "vision_models": vision_models(status.models),
             "error": status.error,
         },
         "capabilities": {
@@ -108,6 +151,7 @@ async def health():
             "voice_stt": voice.stt_available(),
             "documents": len(chunks),
             "playbooks": public_catalog(),
+            "vision": bool(vision_models(status.models)),
         },
     }
 
@@ -148,15 +192,7 @@ def get_conversation(conversation_id: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Conversation not found")
     return ConversationDetail(
         **_to_out(row).model_dump(),
-        messages=[
-            MessageOut(
-                id=message.id,
-                role=message.role,
-                content=message.content,
-                created_at=message.created_at,
-            )
-            for message in row.messages
-        ],
+        messages=[_message_out(message) for message in row.messages],
     )
 
 
@@ -186,10 +222,15 @@ def delete_conversation(conversation_id: str, db: Session = Depends(get_db)):
     return None
 
 
-def _title_from(text: str) -> str:
+def _title_from(text: str, images: list[dict] | None = None) -> str:
     cleaned = " ".join(text.strip().split())
+    if not cleaned or cleaned == DEFAULT_IMAGE_PROMPT:
+        if images:
+            name = Path(images[0].get("name") or "Image").stem
+            return (name or "Image")[:48]
+        return "Image"
     if len(cleaned) <= 48:
-        return cleaned or "New chat"
+        return cleaned
     return cleaned[:48].rstrip() + "…"
 
 
@@ -199,6 +240,7 @@ async def _chat_events(
     db: Session,
     model: str | None = None,
     playbooks: list[str] | None = None,
+    images: list[dict] | None = None,
 ) -> AsyncIterator[str]:
     row = db.scalar(
         select(Conversation)
@@ -209,18 +251,21 @@ async def _chat_events(
         yield _sse({"type": "error", "message": "Conversation not found"})
         return
 
+    attached = images or []
     playbook_ids, llm_text = resolve_playbooks(playbooks, user_text)
+    stored_text = user_text.strip()
 
     user_message = Message(
         id=str(uuid.uuid4()),
         conversation_id=row.id,
         role="user",
-        content=user_text,
+        content=stored_text,
+        attachments=dump_attachments(attached),
         created_at=utcnow(),
     )
     db.add(user_message)
     if row.title == "New chat":
-        row.title = _title_from(user_text)
+        row.title = _title_from(stored_text, attached)
     row.updated_at = utcnow()
     db.commit()
 
@@ -231,6 +276,7 @@ async def _chat_events(
             "content": user_message.content,
             "created_at": user_message.created_at.isoformat(),
             "title": row.title,
+            "images": public_images(attached),
         }
     )
 
@@ -242,11 +288,18 @@ async def _chat_events(
         yield _sse({"type": "error", "message": message})
         return
 
-    history: list[dict[str, str]] = []
+    history: list[dict] = []
     for existing in row.messages:
         if existing.id == user_message.id:
             continue
-        if existing.role in {"user", "assistant"} and existing.content:
+        if existing.role not in {"user", "assistant"}:
+            continue
+        past_images = parse_attachments(getattr(existing, "attachments", None))
+        if existing.role == "user" and past_images:
+            names = ", ".join(item["name"] for item in past_images)
+            text = (existing.content or "").strip() or DEFAULT_IMAGE_PROMPT
+            history.append({"role": "user", "content": f"{text}\n[attached image: {names}]"})
+        elif existing.content:
             history.append({"role": existing.role, "content": existing.content})
 
     assistant_id = str(uuid.uuid4())
@@ -263,6 +316,7 @@ async def _chat_events(
             api_key=settings.llm_api_key,
             model=model,
             playbooks=playbook_ids,
+            images=attached,
         ):
             kind = event.get("type")
             if kind == "tool":
@@ -320,8 +374,19 @@ async def send_message(
     body: ChatIn,
     db: Session = Depends(get_db),
 ):
+    try:
+        saved = save_chat_images([item.model_dump() for item in body.images])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return StreamingResponse(
-        _chat_events(conversation_id, body.content.strip(), db, body.model, body.playbooks),
+        _chat_events(
+            conversation_id,
+            body.content.strip(),
+            db,
+            body.model,
+            body.playbooks,
+            saved,
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -331,6 +396,15 @@ async def send_message(
     )
 
 
+@router.get("/attachments/{file_id}")
+def get_attachment(file_id: str):
+    try:
+        path = attachment_file(file_id)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Image not found") from None
+    return FileResponse(path)
+
+
 @router.post("/rag/ingest")
 def rag_ingest():
     return ingest_vault()
@@ -338,11 +412,19 @@ def rag_ingest():
 
 @router.post("/rag/upload")
 async def rag_upload(file: UploadFile = File(...)):
-    name = Path(file.filename or "upload.txt").name
+    name = Path(file.filename or "upload.bin").name
+    if name in {".", "..", ""} or name.startswith("."):
+        suffix = Path(file.filename or "").suffix or ".bin"
+        name = f"upload{suffix}"
     dest = vault_root() / name
-    dest.write_bytes(await file.read())
-    chunks = ingest_path(dest)
-    return {"path": str(dest), "chunks": chunks}
+    try:
+        dest.write_bytes(await file.read())
+        chunks = ingest_path(dest)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"Upload failed: {exc}") from exc
+    return {"path": str(dest), "chunks": chunks, "name": name}
 
 
 @router.get("/memory")

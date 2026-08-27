@@ -14,6 +14,8 @@ data/cache/
 data/lancedb/
 data/vault/*
 !data/vault/.gitkeep
+data/attachments/*
+!data/attachments/.gitkeep
 .DS_Store
 *.log
 apps/web/.vite/

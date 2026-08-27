@@ -227,6 +227,12 @@ async def complete_chat(
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
+    if _messages_have_images(messages) and ":11434" in base_url:
+        return await _complete_ollama_native(
+            messages=messages,
+            base_url=base_url,
+            model=model,
+        )
     url = f"{base_url.rstrip('/')}/chat/completions"
     async with _local_async_client(timeout=httpx.Timeout(180.0, connect=5.0)) as client:
         response = await client.post(url, headers=headers, json=body)
@@ -270,6 +276,74 @@ def embed_texts_sync(texts: list[str]) -> list[list[float]]:
     if len(vectors) != len(texts) or any(item is None for item in vectors):
         raise RuntimeError("Embedding model returned an unexpected payload.")
     return vectors
+
+
+def _messages_have_images(messages: list[dict]) -> bool:
+    for item in messages:
+        content = item.get("content")
+        if item.get("images"):
+            return True
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    return True
+    return False
+
+
+def _openai_to_ollama_messages(messages: list[dict]) -> list[dict]:
+    converted: list[dict[str, Any]] = []
+    for item in messages:
+        role = item.get("role") or "user"
+        content = item.get("content")
+        if isinstance(content, list):
+            texts: list[str] = []
+            images: list[str] = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "text":
+                    texts.append(str(part.get("text") or ""))
+                elif part.get("type") == "image_url":
+                    raw = part.get("image_url")
+                    url = raw.get("url") if isinstance(raw, dict) else str(raw or "")
+                    if "base64," in url:
+                        images.append(url.split("base64,", 1)[1])
+                    elif url:
+                        images.append(url.split(",", 1)[-1] if url.startswith("data:") else url)
+            row: dict[str, Any] = {
+                "role": role,
+                "content": "\n".join(part for part in texts if part).strip(),
+            }
+            if images:
+                row["images"] = images
+            converted.append(row)
+            continue
+        converted.append({"role": role, "content": content if isinstance(content, str) else ""})
+    return converted
+
+
+async def _complete_ollama_native(*, messages: list[dict], base_url: str, model: str) -> dict:
+    root = base_url.rstrip("/").removesuffix("/v1")
+    url = f"{root}/api/chat"
+    body = {
+        "model": model,
+        "messages": _openai_to_ollama_messages(messages),
+        "stream": False,
+        "options": {"temperature": 0.4, "num_ctx": 16384},
+    }
+    async with _local_async_client(timeout=httpx.Timeout(300.0, connect=5.0)) as client:
+        response = await client.post(url, json=body)
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"LLM HTTP {response.status_code} from {url}: {response.text[:500]}"
+            )
+        payload = response.json()
+    message = payload.get("message") or {}
+    return {
+        "role": message.get("role") or "assistant",
+        "content": message.get("content") or "",
+        "tool_calls": message.get("tool_calls") or [],
+    }
 
 
 def pick_coding_model(available: list[str], fallback: str) -> str:
