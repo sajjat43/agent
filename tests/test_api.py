@@ -126,6 +126,17 @@ def test_resolve_chat_model_prefers_requested():
     assert resolve_chat_model(None, available, "qwen3:4b") == "qwen3:4b"
 
 
+def test_merge_written_sources_adds_html_fence():
+    from agent.core.echo import merge_written_sources
+
+    reply = "Wrote a search button."
+    files = [("data/workspace/search-button.html", "<button>Search</button>")]
+    merged = merge_written_sources(reply, files)
+    assert "```html" in merged
+    assert "<button>Search</button>" in merged
+    assert merge_written_sources(merged, files) == merged
+
+
 def test_playbook_slash_and_catalog():
     from agent.playbooks import load_text, parse_slash, resolve
 

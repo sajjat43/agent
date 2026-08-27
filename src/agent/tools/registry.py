@@ -157,7 +157,7 @@ SCHEMAS = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "Create or overwrite a file in data/workspace. Use this to write code.",
+            "description": "Create or overwrite a file in data/workspace. After writing HTML/CSS/JSX, the chat will show the source as a code block for Copy and Preview.",
             "parameters": {
                 "type": "object",
                 "properties": {

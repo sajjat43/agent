@@ -17,3 +17,6 @@ data/vault/*
 .DS_Store
 *.log
 apps/web/.vite/
+
+data/workspace/*
+

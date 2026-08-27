@@ -1,4 +1,5 @@
 import { type ReactNode } from "react";
+import { CodeBlock } from "./CodeBlock";
 
 type Block =
   | { type: "p"; text: string }
@@ -135,14 +136,6 @@ function isBlockStart(line: string): boolean {
   );
 }
 
-async function copyText(value: string) {
-  try {
-    await navigator.clipboard.writeText(value);
-  } catch {
-    /* ignore */
-  }
-}
-
 export function Markdown({ text, streaming }: { text: string; streaming?: boolean }) {
   const blocks = splitBlocks(text);
   return (
@@ -179,21 +172,10 @@ export function Markdown({ text, streaming }: { text: string; streaming?: boolea
         if (block.type === "hr") {
           return <hr key={index} />;
         }
-        return (
-          <div key={index} className="code-block">
-            <div className="code-head">
-              <span>{block.lang || "code"}</span>
-              <button type="button" onClick={() => copyText(block.text)}>
-                Copy
-              </button>
-            </div>
-            <pre>
-              <code>{block.text}</code>
-            </pre>
-          </div>
-        );
+        return <CodeBlock key={index} lang={block.lang} text={block.text} streaming={streaming} />;
       })}
       {streaming ? <span className="caret" aria-hidden="true" /> : null}
     </div>
   );
 }
+
